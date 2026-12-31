@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Armada 3D</title>
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #050811; font-family: system-ui, sans-serif; color: #e8f1ff; touch-action: none; }
+    #hud { position: fixed; inset: 0; pointer-events: none; display: flex; flex-direction: column; justify-content: space-between; padding: 12px; }
+    .bar { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; pointer-events: auto; }
+    button { background: rgba(15, 25, 45, 0.85); color: #fff; border: 1px solid rgba(110, 200, 255, 0.45); border-radius: 10px; padding: 10px 12px; font-size: 13px; font-weight: 600; }
+    button:active { transform: scale(0.96); }
+    .pill { background: rgba(8, 14, 26, 0.8); border: 1px solid rgba(255,255,255,0.15); border-radius: 999px; padding: 6px 12px; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div id="hud">
+    <div class="bar">
+      <span class="pill" id="stats">Dalga: 1 | Enerji: 100 | Filo: 0</span>
+      <button id="camBtn">Kamera: Takip</button>
+    </div>
+    <div class="bar">
+      <button data-ship="interceptor">Avcı (25)</button>
+      <button data-ship="cruiser">Kruvazör (50)</button>
+      <button data-ship="carrier">Taşıyıcı (85)</button>
+      <button id="empBtn">EMP</button>
+    </div>
+  </div>
+  <script type="module">
+    import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';
+
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2(0x060b18, 0.008);
+
+    const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 600);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    document.body.appendChild(renderer.domElement);
+
+    scene.add(new THREE.AmbientLight(0x7aa2ff, 0.8));
+    const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+    sun.position.set(30, 40, 20);
+    scene.add(sun);
+
+    // Yıldızlar
+    const starGeo = new THREE.BufferGeometry();
+    const starPos = new Float32Array(2400 * 3);
+    for (let i = 0; i < starPos.length; i++) starPos[i] = (Math.random() - 0.5) * 420;
+    starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+    scene.add(new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xdbeafe, size: 0.9 })));
+
+    // Halkalı gaz devi
+    const planet = new THREE.Mesh(
+      new THREE.SphereGeometry(28, 32, 32),
+      new THREE.MeshStandardMaterial({ color: 0x3b5998, roughness: 0.7 })
+    );
+    planet.position.set(-55, 18, -140);
+    scene.add(planet);
+
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(36, 56, 64),
+      new THREE.MeshBasicMaterial({ color: 0x8ab4f8, side: THREE.DoubleSide, transparent: true, opacity: 0.45 })
+    );
+    ring.position.copy(planet.position);
+    ring.rotation.set(1.2, 0.3, 0);
+    scene.add(ring);
+
+    const allies = [];
+    const enemies = [];
+    const lasers = [];
+    let energy = 100, wave = 1, chaseCam = true, yaw = 0;
+
+    function makeShip(isAlly, scale = 1) {
+      const g = new THREE.Group();
+      const hullMat = new THREE.MeshStandardMaterial({
+        color: isAlly ? 0xe6f4ff : 0x261218,
+        metalness: 0.65,
+        roughness: 0.3,
+        emissive: isAlly ? 0x0b3c66 : 0x4a0b14
+      });
+      const body = new THREE.Mesh(new THREE.ConeGeometry(1.1 * scale, 4.4 * scale, 6), hullMat);
+      body.rotation.x = Math.PI / 2;
+      g.add(body);
+
+      const wing = new THREE.Mesh(new THREE.BoxGeometry(3.8 * scale, 0.25 * scale, 1.4 * scale), hullMat);
+      wing.position.z = -0.5 * scale;
+      g.add(wing);
+
+      const glow = new THREE.Mesh(
+        new THREE.SphereGeometry(0.45 * scale, 10, 10),
+        new THREE.MeshBasicMaterial({ color: isAlly ? 0x38bdf8 : 0xff3b5c })
+      );
+      glow.position.z = -2.2 * scale;
+      g.add(glow);
+      return g;
+    }
+
+    function spawnAlly(type) {
+      const cost = type === 'interceptor' ? 25 : type === 'cruiser' ? 50 : 85;
+      if (energy < cost) return;
+      energy -= cost;
+      const scale = type === 'interceptor' ? 0.85 : type === 'cruiser' ? 1.25 : 1.65;
+      const mesh = makeShip(true, scale);
+      mesh.position.set((Math.random() - 0.5) * 28, (Math.random() - 0.5) * 6, 22 + Math.random() * 10);
+      scene.add(mesh);
+      allies.push({ mesh, hp: cost * 3 });
+    }
+
+    function spawnWave() {
+      for (let i = 0; i < 3 + wave; i++) {
+        const mesh = makeShip(false, 1 + (i % 2) * 0.35);
+        mesh.position.set((Math.random() - 0.5) * 32, (Math.random() - 0.5) * 6, -35 - Math.random() * 25);
+        scene.add(mesh);
+        enemies.push({ mesh, hp: 65 + wave * 15 });
+      }
+    }
+
+    spawnAlly('cruiser');
+    spawnAlly('interceptor');
+    spawnWave();
+
+    function fireLaser(from, to, color) {
+      const pts = [from.clone(), to.clone()];
+      const line = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints(pts),
+        new THREE.LineBasicMaterial({ color })
+      );
+      scene.add(line);
+      lasers.push({ line, life: 8 });
+    }
+
+    // Dokunmatik kamera kaydırma
+    let lastX = null;
+    renderer.domElement.addEventListener('pointerdown', e => { lastX = e.clientX; });
+    renderer.domElement.addEventListener('pointermove', e => {
+      if (lastX === null) return;
+      yaw += (e.clientX - lastX) * 0.006;
+      lastX = e.clientX;
+    });
+    window.addEventListener('pointerup', () => { lastX = null; });
+
+    document.querySelectorAll('[data-ship]').forEach(btn =>
+      btn.addEventListener('click', () => spawnAlly(btn.dataset.ship))
+    );
+    document.getElementById('camBtn').addEventListener('click', e => {
+      chaseCam = !chaseCam;
+      e.target.textContent = chaseCam ? 'Kamera: Takip' : 'Kamera: Serbest';
+    });
+    document.getElementById('empBtn').addEventListener('click', () => {
+      enemies.forEach(en => { en.hp -= 45; fireLaser(new THREE.Vector3(0, 0, 10), en.mesh.position, 0x38bdf8); });
+    });
+
+    const statsEl = document.getElementById('stats');
+    function animate() {
+      requestAnimationFrame(animate);
+      energy = Math.min(200, energy + 0.12);
+
+      allies.forEach(a => {
+        const target = enemies[0];
+        if (target) {
+          a.mesh.lookAt(target.mesh.position);
+          if (a.mesh.position.distanceTo(target.mesh.position) > 14) a.mesh.translateZ(0.18);
+          else if (Math.random() < 0.06) { target.hp -= 6; fireLaser(a.mesh.position, target.mesh.position, 0x38bdf8); }
+        }
+      });
+
+      for (let i = enemies.length - 1; i >= 0; i--) {
+        const e = enemies[i];
+        const target = allies[0];
+        if (target) {
+          e.mesh.lookAt(target.mesh.position);
+          if (e.mesh.position.distanceTo(target.mesh.position) > 14) e.mesh.translateZ(0.13);
+          else if (Math.random() < 0.04) { target.hp -= 4; fireLaser(e.mesh.position, target.mesh.position, 0xff3b5c); }
+        }
+        if (e.hp <= 0) { scene.remove(e.mesh); enemies.splice(i, 1); energy += 18; }
+      }
+
+      for (let i = allies.length - 1; i >= 0; i--) {
+        if (allies[i].hp <= 0) { scene.remove(allies[i].mesh); allies.splice(i, 1); }
+      }
+
+      for (let i = lasers.length - 1; i >= 0; i--) {
+        lasers[i].life--;
+        if (lasers[i].life <= 0) { scene.remove(lasers[i].line); lasers.splice(i, 1); }
+      }
+
+      if (enemies.length === 0) { wave++; spawnWave(); }
+
+      if (chaseCam && allies[0]) {
+        const p = allies[0].mesh.position;
+        camera.position.lerp(new THREE.Vector3(p.x + Math.sin(yaw) * 18, p.y + 8, p.z + Math.cos(yaw) * 20), 0.08);
+        camera.lookAt(p.x, p.y, p.z - 22);
+      } else {
+        camera.position.set(Math.sin(yaw) * 48, 28, Math.cos(yaw) * 48);
+        camera.lookAt(0, 0, 0);
+      }
+
+      statsEl.textContent = `Dalga: ${wave} | Enerji: ${Math.floor(energy)} | Filo: ${allies.length}`;
+      renderer.render(scene, camera);
+    }
+    animate();
+
+    addEventListener('resize', () => {
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight);
+    });
+  </script>
+</body>
+</html>
